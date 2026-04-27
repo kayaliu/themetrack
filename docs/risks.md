@@ -12,6 +12,7 @@
 | R-06 | 范围膨胀（反复加需求） | 高 | 中 | PM 守 RICE；变更走 Sprint 边界；超期进 Later | PM | Open | 2026-04-23 |
 | R-07 | 单人开发专注度不足 | 中 | 中 | 每日 standup + 每周 Demo 强制闭环；3 天无提交预警 | PjM | Open | 2026-04-23 |
 | R-08 | 第三方 Skill 协议变化 | 中 | 低 | 只用官方 Claude Code plugin 协议；对外保持接口抽象 | IE | Open | 2026-04-23 |
+| R-09 | W2 占位 auth (x-auth-user-id header) 上线前未替换 | 中 | 高 | W3-01 必须用 session 替换；qa-int 在 W3 增加"无 header → 401"用例；PR 检查列出占位代码 grep 结果 | BE | Open | 2026-04-27 |
 
 ## 状态定义
 - **Open**：风险存在，缓解措施未完全到位
