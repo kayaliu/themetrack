@@ -1,0 +1,32 @@
+services:
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: themetrack/web:0.0.1
+    container_name: themetrack-web
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    env_file:
+      - .env.local
+    environment:
+      - DATABASE_URL=file:/app/data/themetrack.db
+      # 复用宿主机已安装的 Ollama（host app 或 brew 启动）
+      # - macOS/Windows Docker Desktop: host.docker.internal 开箱即用
+      # - Linux 原生 docker: 下方 extra_hosts 已显式声明，也可用
+      - OLLAMA_BASE_URL=http://host.docker.internal:11434
+      - TZ=Asia/Shanghai
+    extra_hosts:
+      - "host.docker.internal:host-gateway"  # Linux 需要；macOS/Windows 忽略即可
+    volumes:
+      - ./data:/app/data
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:3000/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+# Ollama 由宿主机自带（qwen2.5:14b + bge-m3 已 pull）。
+# 如果将来想改回容器化 Ollama，恢复之前版本的 compose 即可：
+#   git show HEAD~1:docker-compose.yml

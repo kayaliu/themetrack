@@ -1,0 +1,382 @@
+// ThemeTrack · Prisma schema
+// 22 entities aligned with PRD v0.3 §4.2 (+ §3.9 Analyst + §3.10 Allocation)
+// Dialect: SQLite (WAL)。
+// 注意：SQLite 不原生支持 Json 列类型，凡需结构化负载的字段统一以 `String` 存
+// 序列化 JSON，应用层用 JSON.stringify / JSON.parse 包装；字段名 / 注释里
+// 仍标注其语义结构，方便阅读和后期校验。
+
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["fullTextSearch"]
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// -------- 核心账户 --------
+model User {
+  id              String   @id @default(cuid())
+  email           String   @unique
+  displayName     String?
+  passwordHash    String   // argon2 hash
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  themes          Theme[]
+  accounts        Account[]
+  notifications   Notification[]
+  analysts        Analyst[]
+  allocationPlans AllocationPlan[]
+}
+
+// -------- 主题域 --------
+model Theme {
+  id            String   @id @default(cuid())
+  userId        String
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name          String
+  description   String?
+  color         String?  // tailwind color token, e.g. "blue-500"
+  isArchived    Boolean  @default(false)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  items         ThemeItem[]
+  positions     Position[]
+  triggers      TriggerRule[]
+  signals       Signal[]
+  reports       Report[]
+  tags          ThemeTag[]
+
+  @@index([userId, isArchived])
+}
+
+model ThemeItem {
+  id        String   @id @default(cuid())
+  themeId   String
+  theme     Theme    @relation(fields: [themeId], references: [id], onDelete: Cascade)
+  assetId   String?
+  asset     Asset?   @relation(fields: [assetId], references: [id])
+  note      String?
+  weight    Float?   // optional user weight
+  createdAt DateTime @default(now())
+
+  @@unique([themeId, assetId])
+  @@index([themeId])
+}
+
+model Tag {
+  id     String   @id @default(cuid())
+  name   String   @unique
+  themes ThemeTag[]
+}
+
+model ThemeTag {
+  themeId String
+  tagId   String
+  theme   Theme @relation(fields: [themeId], references: [id], onDelete: Cascade)
+  tag     Tag   @relation(fields: [tagId], references: [id], onDelete: Cascade)
+  @@id([themeId, tagId])
+}
+
+// -------- 资产与持仓（PRD 3.10 扩展）--------
+model Asset {
+  id             String   @id @default(cuid())
+  symbol         String   // "600019.SH", "AAPL", "159915", "010111"
+  name           String
+  assetClass     String   // STOCK | ETF | FUND | WEALTH | INSURANCE | CASH | GOLD | BOND
+  market         String   // A | HK | US | OFFSHORE | OTC
+  currency       String   // CNY | USD | HKD | AUD ...
+  gicsSector     String?
+  strategyStyle  String?  // MarketBeta | Growth | Income | Hedge | Cyclical | Fixed | Cash
+  meta           String?  // JSON-serialized: provider-specific extras
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  themeItems     ThemeItem[]
+  holdings       Holding[]
+  positions      Position[]
+  dataPoints     DataPoint[]
+
+  @@unique([symbol, market])
+  @@index([assetClass, market])
+}
+
+model Account {
+  id          String   @id @default(cuid())
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  broker      String   // "华泰证券" / "支付宝基金" / "Interactive Brokers" ...
+  displayName String   // "A 股常规" / "美股账户"
+  currency    String
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  holdings    Holding[]
+  positions   Position[]
+
+  @@index([userId])
+}
+
+// Holding = PRD 3.10 泛化持仓（覆盖 ETF/基金/理财/保险/现金/黄金）
+model Holding {
+  id          String   @id @default(cuid())
+  accountId   String
+  account     Account  @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  assetId     String
+  asset       Asset    @relation(fields: [assetId], references: [id])
+  quantity    Float
+  costBasis   Float    // avg cost in asset currency
+  currency    String
+  openedAt    DateTime @default(now())
+  closedAt    DateTime?
+  notes       String?
+
+  @@index([accountId, closedAt])
+}
+
+// Position = 主题下的仓位视图（可与 Holding 1:1 或多对一）
+model Position {
+  id          String   @id @default(cuid())
+  themeId     String?
+  theme       Theme?   @relation(fields: [themeId], references: [id])
+  accountId   String
+  account     Account  @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  assetId     String
+  asset       Asset    @relation(fields: [assetId], references: [id])
+  quantity    Float
+  costBasis   Float
+  currency    String
+  openedAt    DateTime @default(now())
+  closedAt    DateTime?
+  status      String   @default("OPEN") // OPEN | CLOSED | TRIMMED
+  notes       String?
+
+  @@index([themeId, status])
+  @@index([accountId])
+}
+
+// -------- 汇率 --------
+model FxRate {
+  id          String   @id @default(cuid())
+  from        String
+  to          String
+  rate        Float
+  asOf        DateTime
+  source      String   // "yfinance" / "manual"
+  createdAt   DateTime @default(now())
+
+  @@unique([from, to, asOf])
+}
+
+// -------- 触发器 & 信号（PRD 3.4）--------
+model TriggerRule {
+  id          String   @id @default(cuid())
+  themeId     String?
+  theme       Theme?   @relation(fields: [themeId], references: [id], onDelete: Cascade)
+  name        String
+  dsl         String   // parsed DSL text, see trigger-engine
+  isActive    Boolean  @default(true)
+  cooldownSec Int      @default(86400)
+  severity    String   @default("info") // info | low | high | critical
+  lastFiredAt DateTime?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  signals     Signal[]
+
+  @@index([isActive])
+}
+
+model Signal {
+  id          String   @id @default(cuid())
+  themeId     String?
+  theme       Theme?   @relation(fields: [themeId], references: [id])
+  triggerId   String?
+  trigger     TriggerRule? @relation(fields: [triggerId], references: [id])
+  kind        String   // "breakout" | "fundamental_cross" | "news" | "ai_analyst"
+  severity    String
+  payload     String?  // JSON-serialized: 触发上下文，e.g. {price, ma20, dslMatched}
+  firedAt     DateTime @default(now())
+  acknowledged Boolean @default(false)
+  outcome     String?  // "hit" | "fade" | "ignored"
+
+  notifications Notification[]
+
+  @@index([firedAt])
+}
+
+// -------- 研报 & 报告 --------
+model Report {
+  id          String   @id @default(cuid())
+  themeId     String?
+  theme       Theme?   @relation(fields: [themeId], references: [id])
+  title       String
+  kind        String   // "review" | "broker" | "earnings" | "news"
+  source      String   // "SEC" | "东财" | "公众号:xxx"
+  url         String?
+  filePath    String?
+  content     String?  // FTS indexed
+  publishedAt DateTime?
+  createdAt   DateTime @default(now())
+
+  @@index([kind])
+  @@index([publishedAt])
+}
+
+// -------- 数据点（行情 / 基本面 / 因子）--------
+model DataPoint {
+  id          String   @id @default(cuid())
+  assetId     String
+  asset       Asset    @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  kind        String   // "quote" | "fundamental" | "factor"
+  metric      String   // "close" | "volume" | "pe" | "pb" | "cashflow"
+  value       Float
+  asOf        DateTime
+  source      String
+  meta        String?  // JSON-serialized: provider-specific raw extras
+  createdAt   DateTime @default(now())
+
+  @@unique([assetId, kind, metric, asOf])
+  @@index([assetId, asOf])
+}
+
+// -------- 调度与任务 --------
+model Job {
+  id          String   @id @default(cuid())
+  name        String   @unique
+  cron        String   // "0 30 9 * * MON-FRI"
+  kind        String   // "provider_sync" | "kg_ingest" | "notify_digest"
+  args        String?  // JSON-serialized: kind-specific arguments
+  isEnabled   Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  runs        JobRun[]
+}
+
+model JobRun {
+  id          String   @id @default(cuid())
+  jobId       String
+  job         Job      @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  startedAt   DateTime @default(now())
+  finishedAt  DateTime?
+  status      String   // "running" | "success" | "failed" | "cancelled"
+  records     Int?
+  durationMs  Int?
+  error       String?
+  stdout      String?
+
+  @@index([jobId, startedAt])
+}
+
+// -------- 通知 --------
+model Notification {
+  id          String   @id @default(cuid())
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  signalId    String?
+  signal      Signal?  @relation(fields: [signalId], references: [id])
+  channel     String   // "email" | "telegram" | "serverchan" | "system"
+  title       String
+  body        String
+  status      String   @default("pending") // pending | sent | failed
+  scheduledAt DateTime @default(now())
+  sentAt      DateTime?
+  error       String?
+
+  @@index([userId, status])
+}
+
+// -------- 导入批次（Excel/CSV）--------
+model ImportBatch {
+  id          String   @id @default(cuid())
+  source      String   // "excel:投资理财记录.xlsx:汇总2026"
+  rowsTotal   Int
+  rowsOk      Int
+  rowsFail    Int
+  startedAt   DateTime @default(now())
+  finishedAt  DateTime?
+  errorLog    String?
+}
+
+// -------- AI 分析师（PRD 3.9）--------
+model Analyst {
+  id            String   @id @default(cuid())
+  userId        String?  // null = built-in
+  user          User?    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name          String
+  persona       String   // system prompt
+  description   String?
+  isBuiltIn     Boolean  @default(false)
+  modelPref     String   @default("ollama") // ollama | claude | auto
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  knowledge     AnalystKnowledge[]
+  tools         AnalystTool[]
+
+  @@unique([userId, name])
+}
+
+model AnalystKnowledge {
+  id          String   @id @default(cuid())
+  analystId   String
+  analyst     Analyst  @relation(fields: [analystId], references: [id], onDelete: Cascade)
+  kind        String   // "triple" | "chunk" | "doc"
+  source      String   // "shareholder_letter_1965"
+  triples     String?  // JSON-serialized: [{s,p,o}, ...]
+  content     String?
+  embeddingId String?  // rowid in sqlite-vec virtual table
+  createdAt   DateTime @default(now())
+
+  @@index([analystId, kind])
+}
+
+model AnalystTool {
+  id          String   @id @default(cuid())
+  analystId   String
+  analyst     Analyst  @relation(fields: [analystId], references: [id], onDelete: Cascade)
+  kind        String   // "rim" | "dcf" | "ratio_screen" | "custom_plugin"
+  config      String   // JSON-serialized: tool-specific configuration
+  createdAt   DateTime @default(now())
+}
+
+// -------- 资产配置（PRD 3.10）--------
+model AllocationPlan {
+  id          String   @id @default(cuid())
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name        String   // "2026 年 · 私产规划"
+  baseCurrency String  @default("CNY")
+  isActive    Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  targets     AllocationTarget[]
+  suggestions RebalanceSuggestion[]
+}
+
+model AllocationTarget {
+  id          String   @id @default(cuid())
+  planId      String
+  plan        AllocationPlan @relation(fields: [planId], references: [id], onDelete: Cascade)
+  bucket      String   // "活钱" | "固收" | "稳健" | "增值" | "养老" | "避险"
+  targetPct   Float    // 0.15 for 15%
+  minPct      Float
+  maxPct      Float
+  description String?
+}
+
+model RebalanceSuggestion {
+  id          String   @id @default(cuid())
+  planId      String
+  plan        AllocationPlan @relation(fields: [planId], references: [id], onDelete: Cascade)
+  generatedAt DateTime @default(now())
+  status      String   @default("pending") // pending | accepted | dismissed
+  payload     String   // JSON-serialized: [{action:"TRIM", assetId, amount, rationale}, ...]
+  narrative   String?
+  generatedBy String?  // analystId or "rule"
+}
